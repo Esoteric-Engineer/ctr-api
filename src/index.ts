@@ -59,7 +59,7 @@ const trackPage = async (ctx: Context<AppEnv>, where: string, params: (string | 
 
 const likePattern = (term: string) => `%${term.replace(/[\\%_]/g, '\\$&')}%`;
 
-const isValidDate =(s: string) => {
+const isValidDate = (s: string) => {
   const d = new Date(s);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
@@ -87,7 +87,7 @@ app.get('/', loadUser, (ctx) => ctx.html(homePage(ctx.get('user'))))
 
 app.get('/submit', loadUser, (ctx) => ctx.html(submitPage(ctx.get('user'))))
 
-const cdnBase =(base: string) => base.replace(/\/$/, '');
+const cdnBase = (base: string) => base.replace(/\/$/, '');
 
 
 ////////////// Public API //////////////
@@ -256,7 +256,7 @@ creator.post('/', guard('creator'), async (ctx) => {
       .run();
   } catch (err) {
     console.error('Upload failed', id, err);
-    await ctx.env.FILES.delete(Object.values(keys)).catch(() => {});
+    await ctx.env.FILES.delete(Object.values(keys)).catch(() => { });
     return ctx.json({ error: 'Upload failed, please try again' }, 500);
   }
 
@@ -293,6 +293,50 @@ admin.post('/api/users/:id/approval', async (ctx) => {
     .bind(body.approved ? 1 : 0, ctx.req.param('id'))
     .run();
   return res.meta.changes ? ctx.json({ ok: true }) : ctx.json({ error: 'User not found' }, 404)
+})
+
+const DISCORD_ID = /^\d{17,20}$/;
+const MAX_PREAPPROVALS_PER_REQUEST = 200;
+
+admin.get('/api/preapprovals', async (ctx) => {
+  const { results } = await ctx.env.DB.prepare(
+    'SELECT discord_id, added_at FROM preapproved_creators ORDER BY added_at DESC, discord_id',
+  ).all<{ discord_id: string; added_at: string }>();
+  return ctx.json({ preapprovals: results.map((r) => ({ discordId: r.discord_id, addedAt: r.added_at })) });
+})
+
+admin.post('/api/preapprovals', async (ctx) => {
+  const body = await readJsonObject(ctx);
+  const ids = body?.discordIds;
+  if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === 'string')) {
+    return ctx.json({ error: 'Body must be {"discordIds": string[]}' }, 400);
+  }
+  const unique = [...new Set(ids.map((id) => id.trim()))];
+  if (unique.length > MAX_PREAPPROVALS_PER_REQUEST) {
+    return ctx.json({ error: `At most ${MAX_PREAPPROVALS_PER_REQUEST} Discord IDs at a time` }, 400);
+  }
+  const bad = unique.find((id) => !DISCORD_ID.test(id));
+  if (bad !== undefined) return ctx.json({ error: `Not a Discord user ID: ${JSON.stringify(bad)}` }, 400);
+
+  const now = new Date().toISOString();
+  const db = ctx.env.DB;
+  const results = await db.batch(unique.flatMap((id) => [
+    db.prepare(`UPDATE "user" SET approved = 1 WHERE id = (SELECT userId FROM account WHERE accountId = ?1 AND providerId = 'discord')`).bind(id),
+    db.prepare(
+      `INSERT INTO preapproved_creators (discord_id, added_at)
+       SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM account WHERE accountId = ?1 AND providerId = 'discord')
+       ON CONFLICT (discord_id) DO NOTHING`,
+    ).bind(id, now),
+  ]));
+
+  const approved = unique.filter((_, i) => results[i * 2].meta.changes > 0);
+  const preapproved = unique.filter((id) => !approved.includes(id));
+  return ctx.json({ approved, preapproved });
+})
+
+admin.delete('/api/preapprovals/:id', async (ctx) => {
+  const res = await ctx.env.DB.prepare('DELETE FROM preapproved_creators WHERE discord_id = ?').bind(ctx.req.param('id')).run();
+  return res.meta.changes ? ctx.json({ ok: true }) : ctx.json({ error: 'Pre-approval not found' }, 404)
 })
 
 admin.patch('/api/tracks/:id', async (ctx) => {
@@ -358,7 +402,7 @@ admin.put('/api/tracks/:id/preview', async (ctx) => {
 
   // An identical re-upload reuses the key the row already points at.
   const key = previewKey(id, preview);
-  const discardNew = () => key === row.preview_key ? Promise.resolve() : ctx.env.FILES.delete(key).catch(() => {});
+  const discardNew = () => key === row.preview_key ? Promise.resolve() : ctx.env.FILES.delete(key).catch(() => { });
   let changes: number;
   try {
     await putPreview(ctx.env, key, preview);

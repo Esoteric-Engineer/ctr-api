@@ -27,6 +27,21 @@ export const authOptions = (env: Bindings) =>
         approved: { type: 'boolean', defaultValue: false, input: false },
       },
     },
+    databaseHooks: {
+      account: {
+        create: {
+          after: async (account) => {
+            if (account.providerId !== 'discord') return
+            await env.DB.batch([
+              env.DB.prepare(
+                `UPDATE "user" SET approved = 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM preapproved_creators WHERE discord_id = ?2)`,
+              ).bind(account.userId, account.accountId),
+              env.DB.prepare('DELETE FROM preapproved_creators WHERE discord_id = ?1').bind(account.accountId),
+            ])
+          },
+        },
+      },
+    },
   }) satisfies BetterAuthOptions
 
 const cache = new WeakMap<Bindings, ReturnType<typeof build>>()

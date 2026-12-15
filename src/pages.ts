@@ -279,6 +279,30 @@ async function loadUsers() {
     ]));
   });
 }
+async function loadPreapprovals() {
+  var data = await api('GET', '/admin/api/preapprovals');
+  var tbody = document.getElementById('preapprovals');
+  tbody.replaceChildren();
+  if (!data.preapprovals.length) tbody.appendChild(h('tr', {}, [h('td', { colSpan: 3, className: 'empty', text: 'Nobody is waiting to log in.' })]));
+  data.preapprovals.forEach(function (p) {
+    var btn = h('button', { className: 'ghost', text: 'Remove', onclick: async function () {
+      await api('DELETE', '/admin/api/preapprovals/' + p.discordId);
+      loadPreapprovals();
+    } });
+    tbody.appendChild(h('tr', {}, [h('td', { text: p.discordId }), h('td', { text: p.addedAt.slice(0, 10) }), h('td', {}, [btn])]));
+  });
+}
+document.getElementById('preapprove').addEventListener('submit', async function (e) {
+  e.preventDefault();
+  var box = e.target.elements.ids;
+  var ids = box.value.split(/[\\s,]+/).filter(Boolean);
+  if (!ids.length) return;
+  var data = await api('POST', '/admin/api/preapprovals', { discordIds: ids });
+  box.value = '';
+  document.getElementById('preapprove-msg').textContent =
+    'Approved ' + data.approved.length + ' existing user(s). ' + data.preapproved.length + ' will be approved when they first log in.';
+  loadUsers(); loadPreapprovals();
+});
 async function loadTracks() {
   // The public API is cached for 60s; bypass the cache so edits and deletes show up right away.
   var data = await (await fetch('/v1/tracks?limit=100', { cache: 'no-store' })).json();
@@ -344,11 +368,19 @@ async function loadTracks() {
     box.appendChild(card);
   });
 }
-loadUsers(); loadTracks();`
+loadUsers(); loadPreapprovals(); loadTracks();`
 
 export const adminPage = (u: SessionUser) =>
   layout('Admin', nav(u), html`<div class="panel"><h1>Admin</h1></div>
   <section class="panel"><h2>Creators</h2>
   <div class="table-wrap"><table><thead><tr><th>Name</th><th>Discord ID</th><th>Status</th><th></th></tr></thead><tbody id="users"></tbody></table></div></section>
+  <section class="panel"><h2>Pre-approve creators</h2>
+  <p class="meta">Approve people by Discord user ID before they've logged in. They'll be approved automatically on their first login.</p>
+  <form id="preapprove">
+    <label>Discord user IDs <textarea name="ids" rows="3" placeholder="One per line, or separated by commas or spaces" required></textarea></label>
+    <div class="actions"><button type="submit">Pre-approve</button></div>
+    <div id="preapprove-msg" class="msg" role="status"></div>
+  </form>
+  <div class="table-wrap"><table><thead><tr><th>Discord ID</th><th>Added</th><th></th></tr></thead><tbody id="preapprovals"></tbody></table></div></section>
   <section class="panel"><h2>Tracks</h2><div id="tracks"></div></section>
   <script>${raw(ADMIN_JS)}</script>`)
