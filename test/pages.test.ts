@@ -136,5 +136,7 @@ describe('adminPage', () => {
     const html = await render(adminPage(user({ isAdmin: true })))
     expect(html).toContain('<tbody id="users"></tbody>')
     expect(html).toContain('<div id="tracks"></div>')
+    expect(html).toContain('<tbody id="preapprovals"></tbody>')
+    expect(html).toContain('<textarea name="ids"')
   })
 })

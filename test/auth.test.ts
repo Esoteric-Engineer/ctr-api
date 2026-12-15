@@ -122,6 +122,28 @@ describe('Discord login', () => {
     expect(await userByDiscordId('345678901234567890')).toBeNull()
   })
 
+  it('approves pre-approved Discord IDs on first login and clears the pre-approval', async () => {
+    const insert = env.DB.prepare('INSERT INTO preapproved_creators (discord_id, added_at) VALUES (?, ?)')
+    await env.DB.batch([insert.bind('345678901234567890', '2024-01-01T00:00:00.000Z'), insert.bind('456789012345678901', '2024-01-01T00:00:00.000Z')])
+
+    const { cookie } = await loginWithDiscord(discordProfile())
+
+    expect((await userByDiscordId('345678901234567890'))!.approved).toBe(1)
+    expect((await page('/upload', { cookie })).status).toBe(200)
+    const { results } = await env.DB.prepare('SELECT discord_id FROM preapproved_creators').all()
+    expect(results).toEqual([{ discord_id: '456789012345678901' }])
+  })
+
+  it('does not re-approve a revoked user on later logins', async () => {
+    await env.DB.prepare('INSERT INTO preapproved_creators (discord_id, added_at) VALUES (?, ?)').bind('345678901234567890', '2024-01-01T00:00:00.000Z').run()
+    await loginWithDiscord(discordProfile())
+    await env.DB.prepare('UPDATE "user" SET approved = 0').run()
+
+    await loginWithDiscord(discordProfile())
+
+    expect((await userByDiscordId('345678901234567890'))!.approved).toBe(0)
+  })
+
   it('does not let users approve themselves', async () => {
     const { cookie } = await loginWithDiscord(discordProfile())
     expect((await request('/api/auth/update-user', { method: 'POST', cookie, json: { name: 'Renamed' } })).status).toBe(200)

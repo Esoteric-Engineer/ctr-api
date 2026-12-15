@@ -89,6 +89,85 @@ describe('POST /admin/api/users/:discordId/approval', () => {
   })
 })
 
+const preapprovedIds = async () =>
+  (await env.DB.prepare('SELECT discord_id FROM preapproved_creators ORDER BY discord_id').all<{ discord_id: string }>()).results.map((r) => r.discord_id)
+
+const preapprove = (discordIds: unknown) => asAdmin('/admin/api/preapprovals', { method: 'POST', json: { discordIds } })
+
+describe('POST /admin/api/preapprovals', () => {
+  it('lists Discord IDs that have not logged in yet', async () => {
+    const res = await preapprove(['345678901234567890', ' 456789012345678901 ', '345678901234567890'])
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ approved: [], preapproved: ['345678901234567890', '456789012345678901'] })
+    expect(await preapprovedIds()).toEqual(['345678901234567890', '456789012345678901'])
+  })
+
+  it('approves users who already logged in instead of listing them', async () => {
+    const pending = await createUser()
+    const creator = await createCreator()
+    const res = await preapprove([pending.discordId, creator.discordId, '345678901234567890'])
+    expect(await res.json()).toEqual({ approved: [pending.discordId, creator.discordId], preapproved: ['345678901234567890'] })
+    expect(await preapprovedIds()).toEqual(['345678901234567890'])
+    expect((await page('/upload', { cookie: pending.cookie })).status).toBe(200)
+  })
+
+  it('keeps the original date when an ID is added again', async () => {
+    await env.DB.prepare('INSERT INTO preapproved_creators (discord_id, added_at) VALUES (?, ?)').bind('345678901234567890', '2024-01-01T00:00:00.000Z').run()
+    expect(await (await preapprove(['345678901234567890'])).json()).toEqual({ approved: [], preapproved: ['345678901234567890'] })
+    const { preapprovals } = (await (await asAdmin('/admin/api/preapprovals')).json()) as { preapprovals: unknown[] }
+    expect(preapprovals).toEqual([{ discordId: '345678901234567890', addedAt: '2024-01-01T00:00:00.000Z' }])
+  })
+
+  it.each([undefined, [], '345678901234567890', [345678901234567890], [null]])('rejects discordIds %j', async (discordIds) => {
+    const res = await preapprove(discordIds)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Body must be {"discordIds": string[]}' })
+  })
+
+  it.each(['123', 'abc45678901234567890', '1234567890123456789012', ''])('rejects the malformed ID %j and adds nothing', async (bad) => {
+    const res = await preapprove(['345678901234567890', bad])
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: `Not a Discord user ID: ${JSON.stringify(bad)}` })
+    expect(await preapprovedIds()).toEqual([])
+  })
+
+  it('rejects too many IDs at once', async () => {
+    const ids = Array.from({ length: 201 }, (_, i) => String(100000000000000000n + BigInt(i)))
+    expect((await preapprove(ids)).status).toBe(400)
+    expect(await preapprovedIds()).toEqual([])
+  })
+})
+
+describe('GET /admin/api/preapprovals', () => {
+  it('lists pre-approvals, newest first', async () => {
+    const insert = env.DB.prepare('INSERT INTO preapproved_creators (discord_id, added_at) VALUES (?, ?)')
+    await env.DB.batch([insert.bind('345678901234567890', '2024-01-01T00:00:00.000Z'), insert.bind('456789012345678901', '2024-02-01T00:00:00.000Z')])
+    const res = await asAdmin('/admin/api/preapprovals')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      preapprovals: [
+        { discordId: '456789012345678901', addedAt: '2024-02-01T00:00:00.000Z' },
+        { discordId: '345678901234567890', addedAt: '2024-01-01T00:00:00.000Z' },
+      ],
+    })
+  })
+})
+
+describe('DELETE /admin/api/preapprovals/:discordId', () => {
+  it('removes the pre-approval', async () => {
+    await preapprove(['345678901234567890', '456789012345678901'])
+    const res = await asAdmin('/admin/api/preapprovals/345678901234567890', { method: 'DELETE' })
+    expect(res.status).toBe(200)
+    expect(await preapprovedIds()).toEqual(['456789012345678901'])
+  })
+
+  it('returns 404 for IDs that are not pre-approved', async () => {
+    const res = await asAdmin('/admin/api/preapprovals/345678901234567890', { method: 'DELETE' })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Pre-approval not found' })
+  })
+})
+
 describe('PATCH /admin/api/tracks/:id', () => {
   const edit = { name: 'Renamed', description: 'New description', creatorName: 'New Creator', createdDate: '2022-02-22' }
 
